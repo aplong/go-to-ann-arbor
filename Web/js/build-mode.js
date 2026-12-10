@@ -1,10 +1,11 @@
 // Build Mode: a sandbox mode toggled on foot (Y in main.js). Step 1 is the shell only: a crosshair at the centre of the
 // screen, a bar of tools (the mouse wheel cycles them), and a wood and metal count. Nothing is fired, harvested or
-// built yet (step 2: a click with the Gun fires a paintball, paintball.js). Unlike golf and fishing it doesn't hold the player: they walk and the camera orbits as ever. It ends
+// built yet (step 2: a click with the Gun fires a paintball, paintball.js; step 3: three guns, [ and ] to change). Unlike golf and fishing it doesn't hold the player: they walk and the camera orbits as ever. It ends
 // itself when the player is no longer free on foot (main.js passes `blocked` to `update`). Nothing is saved.
 import * as THREE from 'three/webgpu';
 import { log } from '../lamp-game.js';
-import { castWorldRay, SplatPool, MAX_RANGE, MAIZE } from './paintball.js';
+import { isTypingInField } from './city-config.js';
+import { castWorldRays, spreadDirections, SplatPool, MAX_RANGE, GUNS } from './paintball.js';
 
 export const TOOLS = [
   { id: 'gun', name: 'Gun' },
@@ -15,7 +16,6 @@ export const TOOLS = [
 const NOTCH = 100;
 // a press and release is a shot only if the mouse hardly moved (else it was a drag turning the camera) and quickly
 const CLICK_MOVE = 5, CLICK_MS = 300;
-const FIRE_GAP = 250; // ms between shots
 
 export class BuildMode {
   constructor({ scene, cm, cameraSystem, onChange, canScroll }) {
@@ -29,23 +29,42 @@ export class BuildMode {
     this.scroll = 0;
     this.hud = document.getElementById('build-hud');
     this.toolEls = this.hud ? [...this.hud.querySelectorAll('[data-tool]')] : [];
+    this.gunBox = this.hud?.querySelector('.build-gun');
+    this.gunName = this.hud?.querySelector('[data-gun-name]');
+    this.gunSwatch = this.hud?.querySelector('[data-gun-swatch]');
     this.woodEl = this.hud?.querySelector('[data-count="wood"]');
     this.metalEl = this.hud?.querySelector('[data-count="metal"]');
     this.splats = new SplatPool(scene);
+    this.gun = 0; // (which of GUNS: kept while the page is open)
     this.lastShot = -Infinity;
     // (the paint outlives the mode: it stays until the page is reloaded)
     this.press = null;
-    this.onDown = (e) => { if (e.button === 0 && e.pointerType !== 'touch') this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() }; else this.press = null; };
+    // (`dragged`: the mouse has moved too far for a click, so it's the camera's; `held`: an auto gun has taken over)
+    this.onDown = (e) => { if (e.button === 0 && e.pointerType !== 'touch') this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), dragged: false, held: false }; else this.press = null; };
+    this.onMove = (e) => {
+      const p = this.press;
+      if (p && p.id === e.pointerId && Math.hypot(e.clientX - p.x, e.clientY - p.y) >= CLICK_MOVE) p.dragged = true;
+    };
     this.onUp = (e) => {
       const p = this.press;
       if (!p || p.id !== e.pointerId) return;
       this.press = null;
-      if (Math.hypot(e.clientX - p.x, e.clientY - p.y) < CLICK_MOVE && performance.now() - p.t < CLICK_MS) this.click();
+      // a quick press and release without moving is a shot; a hold that an auto gun fired through, or a drag, is not
+      if (!p.dragged && !p.held && Math.hypot(e.clientX - p.x, e.clientY - p.y) < CLICK_MOVE && performance.now() - p.t < CLICK_MS) this.click();
     };
     this.onCancel = () => { this.press = null; };
+    this.onKey = (e) => {
+      if (!this.active || e.repeat || e.metaKey || e.ctrlKey || e.altKey || isTypingInField(e)) return;
+      if (this.canScroll && !this.canScroll()) return;
+      if (e.code === 'BracketRight') this.nextGun(1);
+      else if (e.code === 'BracketLeft') this.nextGun(-1);
+    };
+    window.addEventListener('keydown', this.onKey);
+    window.addEventListener('blur', this.onCancel);
     // (in the capture phase and never stopped: the camera's own drag handling goes on as it was)
     const canvas = cameraSystem.domElement;
     canvas.addEventListener('pointerdown', this.onDown, true);
+    canvas.addEventListener('pointermove', this.onMove, true);
     canvas.addEventListener('pointerup', this.onUp, true);
     canvas.addEventListener('pointercancel', this.onCancel, true);
     this.canvas = canvas;
@@ -80,6 +99,20 @@ export class BuildMode {
   // the player is no longer free on foot (in a vehicle, seated, golfing...): the mode ends with it
   update(dt, blocked) {
     if (this.active && blocked) this.quit();
+    // an auto gun held still (past a click's time, and not dragged) keeps firing at its own rate
+    const p = this.press;
+    if (this.active && p && !p.dragged && this.gunDef.auto && this.toolId === 'gun' && (!this.canScroll || this.canScroll())
+      && performance.now() - p.t >= CLICK_MS) {
+      p.held = true;
+      this.shoot();
+    }
+  }
+
+  get gunDef() { return GUNS[this.gun]; }
+
+  nextGun(step) {
+    this.gun = ((this.gun + step) % GUNS.length + GUNS.length) % GUNS.length;
+    this.draw();
   }
 
   wheel(e) {
@@ -95,23 +128,36 @@ export class BuildMode {
     this.draw();
   }
 
-  // a click: a shot, with the Gun and no more often than FIRE_GAP
+  // a click: a shot, with the Gun
   click() {
     if (!this.active || this.toolId !== 'gun' || (this.canScroll && !this.canScroll())) return;
+    this.shoot();
+  }
+
+  // a shot of the gun in hand, if its gap since the last has passed
+  shoot() {
     const now = performance.now();
-    if (now - this.lastShot < FIRE_GAP) return;
+    if (now - this.lastShot < this.gunDef.gap) return;
     this.lastShot = now;
     this.fire();
   }
 
-  // a paintball along the crosshair, from the player outward (the camera is behind them, and what's between is theirs)
+  // the gun's pellets along the crosshair, from the player outward (the camera is behind them, and what's between is
+  // theirs): one straight ahead, or several over the gun's cone
   fire() {
     const t0 = performance.now();
+    const gun = this.gunDef;
     const ray = this.aimRay();
     const behind = ray.origin.distanceTo(this.cm.entities.person.position);
-    const hit = castWorldRay(this.cm, ray.origin, ray.direction, MAX_RANGE, behind);
-    if (hit) this.splats.add(hit, MAIZE);
-    log(`[build] shot ${hit ? `${hit.kind} at ${hit.dist.toFixed(1)} m` : 'hit nothing'}, ${(performance.now() - t0).toFixed(2)} ms, ${this.splats.count} splats`);
+    const hits = castWorldRays(this.cm, ray.origin, spreadDirections(ray.direction, gun.spread, gun.pellets), MAX_RANGE, behind);
+    let landed = 0, nearest = null;
+    for (const hit of hits) {
+      if (!hit) continue;
+      this.splats.add(hit, gun.color, gun.size[0] + Math.random() * (gun.size[1] - gun.size[0]));
+      landed++;
+      if (!nearest || hit.dist < nearest.dist) nearest = hit;
+    }
+    log(`[build] shot ${gun.name}: ${landed}/${gun.pellets} landed${nearest ? `, ${nearest.kind} at ${nearest.dist.toFixed(1)} m` : ''}, ${(performance.now() - t0).toFixed(2)} ms, ${this.splats.count} splats`);
   }
 
   // a ray from the camera through the crosshair at the middle of the screen, for the steps that aim
@@ -124,6 +170,10 @@ export class BuildMode {
 
   draw() {
     this.toolEls.forEach((el, i) => el.classList.toggle('active', i === this.tool));
+    const g = this.gunDef;
+    if (this.gunName) this.gunName.textContent = g.name;
+    if (this.gunSwatch) this.gunSwatch.style.background = g.css;
+    this.gunBox?.classList.toggle('dim', this.toolId !== 'gun');
     if (this.woodEl) this.woodEl.textContent = this.inventory.wood;
     if (this.metalEl) this.metalEl.textContent = this.inventory.metal;
   }
@@ -131,6 +181,9 @@ export class BuildMode {
   dispose() {
     window.removeEventListener('wheel', this.onWheel, { capture: true });
     this.canvas.removeEventListener('pointerdown', this.onDown, true);
+    window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('blur', this.onCancel);
+    this.canvas.removeEventListener('pointermove', this.onMove, true);
     this.canvas.removeEventListener('pointerup', this.onUp, true);
     this.canvas.removeEventListener('pointercancel', this.onCancel, true);
     this.splats.dispose();
