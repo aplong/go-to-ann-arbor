@@ -5639,4 +5639,4 @@ live.data.taxiTextures = texturesNow;
 live.accept((next, { changed }) => texturesNow === texturesBefore
   && !changed.some((name) => /\.(create\w*Entity|bindKeyboard)$/.test(name)));
 
-export { ThirdPersonControllerManager, TRAIN_STEP_DOWN };
+export { ThirdPersonControllerManager, TRAIN_STEP_DOWN, roofHeightAt };
