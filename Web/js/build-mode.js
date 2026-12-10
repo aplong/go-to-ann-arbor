@@ -1,0 +1,90 @@
+// Build Mode: a sandbox mode toggled on foot (Y in main.js). Step 1 is the shell only: a crosshair at the centre of the
+// screen, a bar of tools (the mouse wheel cycles them), and a wood and metal count. Nothing is fired, harvested or
+// built yet. Unlike golf and fishing it doesn't hold the player: they walk and the camera orbits as ever. It ends
+// itself when the player is no longer free on foot (main.js passes `blocked` to `update`). Nothing is saved.
+import * as THREE from 'three/webgpu';
+import { log } from '../lamp-game.js';
+
+export const TOOLS = [
+  { id: 'gun', name: 'Gun' },
+  { id: 'pickaxe', name: 'Pickaxe' },
+  { id: 'build', name: 'Build' }
+];
+// a mouse wheel's notch reads 100 (a trackpad sends many small ones): one tool step per notch's worth
+const NOTCH = 100;
+
+export class BuildMode {
+  constructor({ cameraSystem, onChange, canScroll }) {
+    this.cameraSystem = cameraSystem;
+    this.onChange = onChange;
+    this.canScroll = canScroll;
+    this.active = false;
+    this.tool = 0;
+    this.inventory = { wood: 0, metal: 0 };
+    this.scroll = 0;
+    this.hud = document.getElementById('build-hud');
+    this.toolEls = this.hud ? [...this.hud.querySelectorAll('[data-tool]')] : [];
+    this.woodEl = this.hud?.querySelector('[data-count="wood"]');
+    this.metalEl = this.hud?.querySelector('[data-count="metal"]');
+    this.onWheel = (e) => this.wheel(e);
+    window.addEventListener('wheel', this.onWheel, { passive: false });
+  }
+
+  get toolId() { return TOOLS[this.tool].id; }
+
+  start() {
+    if (this.active) return;
+    this.active = true;
+    this.tool = 0;
+    this.scroll = 0;
+    this.inventory = { wood: 0, metal: 0 };
+    this.draw();
+    this.hud?.classList.add('show');
+    log('[build] build mode on');
+    this.onChange?.();
+  }
+
+  quit() {
+    if (!this.active) return;
+    this.active = false;
+    this.hud?.classList.remove('show');
+    log('[build] build mode off');
+    this.onChange?.();
+  }
+
+  // the player is no longer free on foot (in a vehicle, seated, golfing...): the mode ends with it
+  update(dt, blocked) {
+    if (this.active && blocked) this.quit();
+  }
+
+  wheel(e) {
+    if (!this.active || (this.canScroll && !this.canScroll())) return;
+    e.preventDefault();
+    // deltaMode 1 is lines (about 40 px each), 2 pages
+    this.scroll += e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1);
+    const steps = Math.trunc(this.scroll / NOTCH);
+    if (!steps) return;
+    this.scroll -= steps * NOTCH;
+    this.tool = ((this.tool + steps) % TOOLS.length + TOOLS.length) % TOOLS.length;
+    this.draw();
+  }
+
+  // a ray from the camera through the crosshair at the middle of the screen, for the steps that aim
+  aimRay() {
+    const camera = this.cameraSystem.camera;
+    const origin = camera.getWorldPosition(new THREE.Vector3());
+    const direction = camera.getWorldDirection(new THREE.Vector3());
+    return new THREE.Ray(origin, direction);
+  }
+
+  draw() {
+    this.toolEls.forEach((el, i) => el.classList.toggle('active', i === this.tool));
+    if (this.woodEl) this.woodEl.textContent = this.inventory.wood;
+    if (this.metalEl) this.metalEl.textContent = this.inventory.metal;
+  }
+
+  dispose() {
+    window.removeEventListener('wheel', this.onWheel);
+    this.quit();
+  }
+}

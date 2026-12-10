@@ -1829,3 +1829,46 @@ body.hud-minimized .hud-bottom-left:has(#wanted-stars.show) > :not(#wanted-stars
 }
 .notice.citation::first-line { font-weight: 700; font-size: 12px; letter-spacing: 0.1em; }
 @media (max-width: 700px) { .notice.citation { font-size: 13px; padding: 10px 16px; } }
+
+/* ------------------------------------------------------------------------------------------------------------------
+   Build Mode (build-mode.js): a crosshair at the centre of the screen, the tools above the hint bar, the materials
+   ------------------------------------------------------------------------------------------------------------------ */
+.build-hud { display: none; position: fixed; inset: 0; z-index: 9; pointer-events: none; }
+.build-hud.show { display: block; }
+.build-crosshair {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  background:
+    linear-gradient(#fff, #fff) center / 2px 100% no-repeat,
+    linear-gradient(#fff, #fff) center / 100% 2px no-repeat;
+  -webkit-mask: radial-gradient(circle, transparent 3px, #000 4px);
+  mask: radial-gradient(circle, transparent 3px, #000 4px);
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
+}
+.build-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+.build-tools { display: flex; gap: 6px; }
+.build-tool {
+  padding: 4px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.build-tool.active { color: #00274C; background: #FFCB05; }
+.build-mats { display: flex; gap: 16px; font-size: 12px; color: var(--text-2); }
+.build-mats b { color: var(--text); font-weight: 700; margin-left: 2px; }
