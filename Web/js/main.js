@@ -1243,6 +1243,7 @@ async function initApp() {
     soundOn: () => audioSystem.enabled, onChange: () => { getInWords = getInNow(); renderControlHints(controllerManager.activeMode); touchControls.setGetOutWords(getInWords || 'Get in'); } });
   // Build Mode (build-mode.js): Y on foot toggles it; a crosshair, tools and materials, the player free to walk
   const build = new BuildMode({ scene, cm: controllerManager, cameraSystem, canScroll: () => !mapSystem.isFullMapOpen,
+    cue: (kind, at, intensity) => audioSystem?.cue(kind, at, intensity),
     onChange: () => { getInWords = getInNow(); renderControlHints(controllerManager.activeMode); touchControls.setGetOutWords(getInWords || 'Get in'); } });
   // the fishing spots on the maps, each a blue fish sign, and found by the map's search (city-map.js); one gone to from
   // the map stands you on it on foot, facing the water (toFishingSpot)

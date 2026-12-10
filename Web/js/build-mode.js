@@ -1,11 +1,13 @@
 // Build Mode: a sandbox mode toggled on foot (Y in main.js). Step 1 is the shell only: a crosshair at the centre of the
 // screen, a bar of tools (the mouse wheel cycles them), and a wood and metal count. Nothing is fired, harvested or
-// built yet (step 2: a click with the Gun fires a paintball, paintball.js; step 3: three guns, [ and ] to change). Unlike golf and fishing it doesn't hold the player: they walk and the camera orbits as ever. It ends
+// built yet (step 4: the Pickaxe fells trees for wood, harvest.js; the tool in hand, held-items.js) (step 2: a click with the Gun fires a paintball, paintball.js; step 3: three guns, [ and ] to change). Unlike golf and fishing it doesn't hold the player: they walk and the camera orbits as ever. It ends
 // itself when the player is no longer free on foot (main.js passes `blocked` to `update`). Nothing is saved.
 import * as THREE from 'three/webgpu';
 import { log } from '../lamp-game.js';
 import { isTypingInField } from './city-config.js';
-import { castWorldRays, spreadDirections, SplatPool, MAX_RANGE, GUNS } from './paintball.js';
+import { castWorldRay, castWorldRays, spreadDirections, SplatPool, MAX_RANGE, GUNS } from './paintball.js';
+import { pickTree, treeHits, WOOD_PER_HIT, WOOD_BONUS } from './harvest.js';
+import { HeldItems } from './held-items.js';
 
 export const TOOLS = [
   { id: 'gun', name: 'Gun' },
@@ -16,16 +18,17 @@ export const TOOLS = [
 const NOTCH = 100;
 // a press and release is a shot only if the mouse hardly moved (else it was a drag turning the camera) and quickly
 const CLICK_MOVE = 5, CLICK_MS = 300;
+const PICK_GAP = 600; // ms between swings of the pickaxe
 
 export class BuildMode {
-  constructor({ scene, cm, cameraSystem, onChange, canScroll }) {
+  constructor({ scene, cm, cameraSystem, onChange, canScroll, cue }) {
+    this.cue = cue;
     this.cm = cm;
     this.cameraSystem = cameraSystem;
     this.onChange = onChange;
     this.canScroll = canScroll;
     this.active = false;
     this.tool = 0;
-    this.inventory = { wood: 0, metal: 0 };
     this.scroll = 0;
     this.hud = document.getElementById('build-hud');
     this.toolEls = this.hud ? [...this.hud.querySelectorAll('[data-tool]')] : [];
@@ -35,7 +38,10 @@ export class BuildMode {
     this.woodEl = this.hud?.querySelector('[data-count="wood"]');
     this.metalEl = this.hud?.querySelector('[data-count="metal"]');
     this.splats = new SplatPool(scene);
+    this.held = new HeldItems(scene);
+    this.chopped = new WeakMap(); // (a tree's collider to the hits it has taken)
     this.gun = 0; // (which of GUNS: kept while the page is open)
+    this.inventory = { wood: 0, metal: 0 };
     this.lastShot = -Infinity;
     // (the paint outlives the mode: it stays until the page is reloaded)
     this.press = null;
@@ -81,8 +87,7 @@ export class BuildMode {
     this.active = true;
     this.tool = 0;
     this.scroll = 0;
-    this.inventory = { wood: 0, metal: 0 };
-    this.draw();
+    this.draw(); // (what's been gathered is kept: it goes with a reload, not with leaving the mode)
     this.hud?.classList.add('show');
     log('[build] build mode on');
     this.onChange?.();
@@ -99,16 +104,20 @@ export class BuildMode {
   // the player is no longer free on foot (in a vehicle, seated, golfing...): the mode ends with it
   update(dt, blocked) {
     if (this.active && blocked) this.quit();
-    // an auto gun held still (past a click's time, and not dragged) keeps firing at its own rate
+    // an auto gun, or the pickaxe, held still (past a click's time, and not dragged) keeps going at its own rate
     const p = this.press;
-    if (this.active && p && !p.dragged && this.gunDef.auto && this.toolId === 'gun' && (!this.canScroll || this.canScroll())
+    if (this.active && p && !p.dragged && this.auto && (!this.canScroll || this.canScroll())
       && performance.now() - p.t >= CLICK_MS) {
       p.held = true;
-      this.shoot();
+      this.act();
     }
+    this.held.update(dt, this.cm.entities.person, this.active, this.toolId, this.gunDef.color, this.cameraSystem.camera);
   }
 
   get gunDef() { return GUNS[this.gun]; }
+  // whether the tool in hand keeps going while the button is held still, and the ms between its uses
+  get auto() { return this.toolId === 'gun' ? this.gunDef.auto : this.toolId === 'pickaxe'; }
+  get gap() { return this.toolId === 'gun' ? this.gunDef.gap : PICK_GAP; }
 
   nextGun(step) {
     this.gun = ((this.gun + step) % GUNS.length + GUNS.length) % GUNS.length;
@@ -128,18 +137,57 @@ export class BuildMode {
     this.draw();
   }
 
-  // a click: a shot, with the Gun
+  // a click: a shot with the Gun, a swing with the Pickaxe
   click() {
-    if (!this.active || this.toolId !== 'gun' || (this.canScroll && !this.canScroll())) return;
-    this.shoot();
+    if (!this.active || (this.toolId !== 'gun' && this.toolId !== 'pickaxe') || (this.canScroll && !this.canScroll())) return;
+    this.act();
   }
 
-  // a shot of the gun in hand, if its gap since the last has passed
-  shoot() {
+  // one use of the tool in hand, if its gap since the last has passed
+  act() {
     const now = performance.now();
-    if (now - this.lastShot < this.gunDef.gap) return;
+    if (now - this.lastShot < this.gap) return;
     this.lastShot = now;
-    this.fire();
+    if (this.toolId === 'gun') this.fire(); else this.chop();
+  }
+
+  // a swing of the pickaxe at the tree under the crosshair, if one is within reach: wood for the hit, and the tree goes
+  // over on the last of the hits it takes (felled by knockdowns.js, which tips it away with its thud and leaves its
+  // trunk lying where it fell)
+  chop() {
+    const t0 = performance.now();
+    this.held.swing();
+    const player = this.cm.entities.person;
+    const ray = this.aimRay();
+    const behind = ray.origin.distanceTo(player.position);
+    const world = castWorldRay(this.cm, ray.origin, ray.direction, MAX_RANGE, behind);
+    const hit = pickTree(this.cm, ray.origin, ray.direction, behind, player.position, world ? world.dist : Infinity);
+    if (!hit) { log(`[build] swing at nothing, ${(performance.now() - t0).toFixed(2)} ms`); return; }
+    const need = treeHits(hit.item.trunk), taken = (this.chopped.get(hit.collider) || 0) + 1;
+    this.chopped.set(hit.collider, taken);
+    const felled = taken >= need;
+    const wood = WOOD_PER_HIT + (felled ? WOOD_BONUS : 0);
+    this.inventory.wood += wood;
+    if (felled) {
+      // away from the player (the knock helper takes a direction, and a mass so large that any speed fells it, gently)
+      const dx = hit.item.x - player.position.x, dz = hit.item.z - player.position.z;
+      this.cm.knockdowns?.hit(hit.collider, 4, 1e6, dx || ray.direction.x, dz || ray.direction.z);
+    }
+    this.cue?.('thud', hit.point, felled ? 0.9 : 0.5);
+    this.pop(`+${wood}`);
+    this.draw();
+    log(`[build] chop tree hit ${taken}/${need}, +${wood} wood (${this.inventory.wood}), ${felled ? 'felled, ' : ''}${(performance.now() - t0).toFixed(2)} ms`);
+  }
+
+  // a number rising from the crosshair, and the wood count pulsing
+  pop(text) {
+    if (!this.hud) return;
+    const el = document.createElement('div');
+    el.className = 'build-pop';
+    el.textContent = text;
+    this.hud.appendChild(el);
+    setTimeout(() => el.remove(), 900);
+    if (this.woodEl) { this.woodEl.classList.remove('pulse'); void this.woodEl.offsetWidth; this.woodEl.classList.add('pulse'); }
   }
 
   // the gun's pellets along the crosshair, from the player outward (the camera is behind them, and what's between is
@@ -157,6 +205,7 @@ export class BuildMode {
       landed++;
       if (!nearest || hit.dist < nearest.dist) nearest = hit;
     }
+    this.held.kick();
     log(`[build] shot ${gun.name}: ${landed}/${gun.pellets} landed${nearest ? `, ${nearest.kind} at ${nearest.dist.toFixed(1)} m` : ''}, ${(performance.now() - t0).toFixed(2)} ms, ${this.splats.count} splats`);
   }
 
@@ -187,6 +236,7 @@ export class BuildMode {
     this.canvas.removeEventListener('pointerup', this.onUp, true);
     this.canvas.removeEventListener('pointercancel', this.onCancel, true);
     this.splats.dispose();
+    this.held.dispose();
     this.quit();
   }
 }

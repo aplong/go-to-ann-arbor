@@ -49,7 +49,7 @@ Test on desktop Chrome in Build Mode, on foot, with the Pickaxe tool unless it s
 - **AC4.** The felled tree no longer blocks walking where it stood, and its lying trunk blocks the player where it lies. A car in the street can't drive through the trunk.
 - **AC5.** Swinging at a tree more than 3 m from the player gives nothing. Swinging with the crosshair on empty ground or sky gives nothing and raises no error.
 - **AC6.** A tree behind a building wall, with the crosshair on the tree and the wall between, isn't harvested.
-- **AC7.** A champion or spreading tree gives no wood, and shows the "Too big to cut" notice.
+- **AC7.** A champion or spreading tree gives no wood. (It has no `knock` data, so it can't be told from other thin colliders: no "Too big to cut" notice was possible, and the swing simply finds nothing.)
 
 **Input**
 - **AC8.** Holding the button still on a tree swings every 600 ms (±100 ms), with the 300 ms start delay, and stops on release. Moving the mouse more than 5 px stops swinging and orbits the camera.
@@ -71,6 +71,11 @@ Test on desktop Chrome in Build Mode, on foot, with the Pickaxe tool unless it s
 - **AC16.** Steps 1 to 3 checks still hold (the mode toggle, the wheel, leaving by vehicle or teleport, splats on ground, wall and water).
 - **AC17.** No new console errors. `Assets/Tools/check-js.sh` reports no `FAILED` lines. A swing costs under 2 ms.
 
+## Implementation notes (found while building)
+- The scene has `matrixWorldAutoUpdate` off, so a new object's transform never reaches the renderer by itself. `held-items.js` calls `updateMatrixWorld(true)` on its group each frame. (The splat mesh got away with it because its vertices are already in world space.)
+- `roofHeightAt` pads a plain box collider by 0.5 m, so the world ray meets a tree's own box about 0.6 m early. `pickTree` only treats the world as hiding a tree if it's more than 1 m nearer.
+- Step 2's claim that shots pass through trees was wrong: thin tree, pole and furniture boxes are in `nearColliders`, so shots land on them as `wall` hits.
+
 ## Risks
 1. **Streamed trees.** A tree collider can be removed between the pick and the fell if the player moves fast. The code must tolerate a collider that's already gone.
 2. **Felling bookkeeping.** `knockdowns.hit` marks the tree down and adds a lying-trunk collider through `onRest`/`layDown`, which are wired in `main.js`. If `cm.knockdowns` isn't set up when Build Mode starts, felling fails silently, so check it exists.
@@ -78,4 +83,4 @@ Test on desktop Chrome in Build Mode, on foot, with the Pickaxe tool unless it s
 4. **Tree boxes are coarse.** The collider is a 0.44 m square column up to 6 m, not the trunk's real shape, so a click near the edge of a trunk may miss or a click beside it may hit.
 
 ## Not in this step
-Cars, signs, poles, hydrants and props (step 5); metal; building (steps 6 to 9); chests; ammo; arms that grip the tool; a tool-durability or stamina system.
+Cars, signs, poles, hydrants and props (step 5); metal; building (steps 6 to 9); chests; ammo; arms that grip the tool (step 4b in `DESIGN-build-mode.md`); a tool-durability or stamina system.
