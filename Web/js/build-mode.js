@@ -27,7 +27,9 @@ export class BuildMode {
     this.woodEl = this.hud?.querySelector('[data-count="wood"]');
     this.metalEl = this.hud?.querySelector('[data-count="metal"]');
     this.onWheel = (e) => this.wheel(e);
-    window.addEventListener('wheel', this.onWheel, { passive: false });
+    // (in the capture phase, so the wheel changes the tool and no longer also zooms the camera: cameras.js has its own
+    // wheel handler on the canvas, which stopPropagation here keeps from running)
+    window.addEventListener('wheel', this.onWheel, { passive: false, capture: true });
   }
 
   get toolId() { return TOOLS[this.tool].id; }
@@ -60,6 +62,7 @@ export class BuildMode {
   wheel(e) {
     if (!this.active || (this.canScroll && !this.canScroll())) return;
     e.preventDefault();
+    e.stopPropagation();
     // deltaMode 1 is lines (about 40 px each), 2 pages
     this.scroll += e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1);
     const steps = Math.trunc(this.scroll / NOTCH);
@@ -84,7 +87,7 @@ export class BuildMode {
   }
 
   dispose() {
-    window.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('wheel', this.onWheel, { capture: true });
     this.quit();
   }
 }
